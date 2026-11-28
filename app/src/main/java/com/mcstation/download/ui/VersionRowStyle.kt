@@ -36,7 +36,10 @@ object VersionRowStyle {
     /** 卡片容器色 */
     @Composable
     fun containerColor(): Color = when (DisplayPrefs.cardStyle.value) {
-        DisplayPrefs.CARD_TINT -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+        // 轻填充：极淡的主题色铺底（0.10 在浅色下偏"重填充/发脏"，降到 0.06）
+        DisplayPrefs.CARD_TINT -> MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)
+        // 无边框：透明融入页面背景，"纯面板"名副其实（此前 surfaceContainerHigh 是独立灰白块）
+        DisplayPrefs.CARD_FLAT -> Color.Transparent
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
 

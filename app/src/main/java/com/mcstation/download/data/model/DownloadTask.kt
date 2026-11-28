@@ -2,6 +2,8 @@ package com.mcstation.download.data.model
 
 /** 下载任务状态 */
 enum class DownloadStatus {
+    /** 准备中：解析下载源（含渠道验证），尚未开始传输。不弹下载进度框，避免盖住验证窗 */
+    PREPARING,
     DOWNLOADING,
     DONE,
     FAILED,
@@ -21,7 +23,7 @@ data class DownloadTask(
     val total: Long = 0,
     /** 实时速度（字节/秒），由下载进度回调估算 */
     val speedBytesPerSec: Long = 0,
-    val status: DownloadStatus = DownloadStatus.DOWNLOADING,
+    val status: DownloadStatus = DownloadStatus.PREPARING,
     val file: java.io.File? = null,
     /** 已调起过系统安装器（避免重复弹安装） */
     val installTriggered: Boolean = false,

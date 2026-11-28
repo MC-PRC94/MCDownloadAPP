@@ -24,7 +24,9 @@ class VersionRepository(
     private val api: VersionApi,
     private val cache: VersionCache,
 ) {
-    /** @param forceRefresh true = 手动刷新，跳过缓存有效期直接请求接口 */
+    /**
+     * @param forceRefresh true = 手动刷新，跳过缓存有效期直接请求接口
+     */
     suspend fun loadVersions(forceRefresh: Boolean = false): List<McVersion> {
         val cached = cache.load() // 缓存里本身就是筛过的 26.x
         // 兼容旧缓存：1.19 过滤取消前的缓存只有 26.x，缺 1.x 旧版本时视为不可用，强制联网补全
@@ -34,17 +36,90 @@ class VersionRepository(
 
         if (!forceRefresh && cacheUsable) return cached
 
-        return try {
-            val kept = api.fetchVersions()
-            if (kept.isNotEmpty()) {
-                cache.save(kept) // 缓存全量历史（26.x 与 1.x 全部旧版本）
-                kept
-            } else {
-                cached // 接口异常返回空时保底用旧缓存
-            }
+        // 首选小布版本库 /api/data（上架即有，2026-11-21 起替代 mcapks 作为首选——
+        // mcapks 收录滞后，实测缺 26.63.1/26.65.1/26.66.1）；mcapks 作补充与兜底
+        // （含小布版本库没有的 6 个远古版本）。任一来源失败不影响另一个。
+        val xbu = try {
+            com.mcstation.download.data.mc.McdlApi.fetchVersionCatalog(force = forceRefresh)
         } catch (e: Exception) {
-            if (cached.isNotEmpty()) cached else throw e
+            com.mcstation.download.data.log.AppLog.e("VersionRepo", "小布版本库目录拉取失败：${e.message}", e)
+            emptyList()
         }
+        val mcapks = try {
+            api.fetchVersions()
+        } catch (e: Exception) {
+            com.mcstation.download.data.log.AppLog.e("VersionRepo", "mcapks 列表拉取失败：${e.message}", e)
+            emptyList()
+        }
+        val merged = mergeCatalogFirst(xbu, mcapks)
+        if (merged.isNotEmpty()) {
+            cache.save(merged)
+            return merged
+        }
+        if (cached.isNotEmpty()) return cached
+        throw java.io.IOException("版本列表来源全部不可用（小布版本库与 mcapks 均失败）")
+    }
+
+    // ================= 双源合并 =================
+
+    /**
+     * 以小布版本库目录为主、mcapks 列表补缺的合并。
+     *
+     * 合并规则：
+     *  - 同一版本（归一化后相同，忽略 "1." 前缀差异）**只保留小布版本库条目**；
+     *  - mcapks 独有版本（主要是 1.25 及以前的远古版本）按版本号数值插到对应位置，
+     *    整体保持近似日期倒序（两个来源各自都是倒序的）；
+     *  - 任一来源为空时直接用另一个。
+     */
+    private fun mergeCatalogFirst(
+        xbu: List<com.mcstation.download.data.mc.McdlApi.CatalogEntry>,
+        mcapks: List<McVersion>,
+    ): List<McVersion> {
+        val primary = xbu.map { McVersion(version = displayVersion(it.rawVersion), beta = it.beta) }
+        if (primary.isEmpty()) return mcapks
+        if (mcapks.isEmpty()) return primary
+        val primaryKeys = primary.map { mergeKey(it.version) }.toSet()
+        val out = ArrayList<McVersion>(primary.size + mcapks.size)
+        var si = 0
+        for (p in primary) {
+            // 把 mcapks 里版本号数值更大的（更新）条目插到 p 前面
+            while (si < mcapks.size && compareVersions(p.version, mcapks[si].version) < 0) {
+                val s = mcapks[si++]
+                if (mergeKey(s.version) !in primaryKeys) out.add(s)
+            }
+            out.add(p)
+        }
+        while (si < mcapks.size) {
+            val s = mcapks[si++]
+            if (mergeKey(s.version) !in primaryKeys) out.add(s)
+        }
+        return out
+    }
+
+    /** 合并去重键：去 "1." 前缀、小写，让 1.26.60.4 与 26.60.4 视为同一版本 */
+    private fun mergeKey(v: String): String = v.trim().lowercase().removePrefix("1.")
+
+    /**
+     * 显示版本号（与 mcapks 写法保持一致）：
+     * "1.26." 开头（2026 年新时代）去掉 "1." 前缀显示为 "26.x"；1.25 及以前的旧版本原样保留。
+     */
+    private fun displayVersion(raw: String): String {
+        val n = raw.trim()
+        if (!n.startsWith("1.")) return n
+        val second = n.drop(2).substringBefore('.').toIntOrNull() ?: return n
+        return if (second >= 26) n.removePrefix("1.") else n
+    }
+
+    /** 点分版本号数值比较（逐段比较，缺失段按 0） */
+    private fun compareVersions(a: String, b: String): Int {
+        val pa = a.split('.')
+        val pb = b.split('.')
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val x = pa.getOrNull(i)?.toIntOrNull() ?: 0
+            val y = pb.getOrNull(i)?.toIntOrNull() ?: 0
+            if (x != y) return x - y
+        }
+        return 0
     }
 
     /** 清空版本列表缓存（设置页"清理缓存"用） */
@@ -92,7 +167,15 @@ class VersionRepository(
         val updated = versions.map { v ->
             sizeMap[v.version]?.let { v.copy(realSize = it) } ?: v
         }
-        cache.savePreservingTime(updated)
+        // 写缓存时不能直接覆盖：探测要跑几分钟，期间缓存可能已被刷新流程更新（如双源合并
+        // 补进了 26.66）。以缓存为底、只把探测到的大小吸收进去，避免把旧列表写回缓存
+        val stored = cache.load()
+        val toSave = if (stored.isEmpty() || stored.map { it.version } == versions.map { it.version }) {
+            updated
+        } else {
+            stored.map { v -> sizeMap[v.version]?.let { v.copy(realSize = it) } ?: v }
+        }
+        cache.savePreservingTime(toSave)
         return updated
     }
 

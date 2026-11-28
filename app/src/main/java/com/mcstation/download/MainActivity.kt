@@ -1004,8 +1004,8 @@ private fun DownloadPanel(
                         onPause = { viewModel.pauseDownload(task.id) },
                         onResume = { viewModel.resumeDownload(task.id) },
                         onCancel = {
-                            if (task.status == DownloadStatus.DOWNLOADING) {
-                                pendingCancelId = task.id // 下载中：先确认
+                            if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.PREPARING) {
+                                pendingCancelId = task.id // 下载中/准备中：先确认
                             } else {
                                 viewModel.removeDownloadTask(task.id)
                             }
@@ -1076,6 +1076,7 @@ private fun DownloadTaskRow(
                 )
                 Text(
                     text = when (task.status) {
+                        DownloadStatus.PREPARING -> "准备中 · 正在获取下载源…"
                         DownloadStatus.DOWNLOADING -> {
                             val total = if (task.total > 0) " / ${fmtMb(task.total)} MB" else ""
                             "${fmtMb(task.received)}$total · ${fmtSpeed(task.speedBytesPerSec)}"
@@ -1086,6 +1087,7 @@ private fun DownloadTaskRow(
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = when (task.status) {
+                        DownloadStatus.PREPARING -> MaterialTheme.colorScheme.outline
                         DownloadStatus.DOWNLOADING -> MaterialTheme.colorScheme.outline
                         DownloadStatus.DONE -> MaterialTheme.colorScheme.primary
                         DownloadStatus.PAUSED -> MaterialTheme.colorScheme.outline
@@ -1117,6 +1119,7 @@ private fun DownloadTaskRow(
             }
             Text(
                 when (task.status) {
+                    DownloadStatus.PREPARING -> ""
                     DownloadStatus.DOWNLOADING -> "${task.progress}%"
                     DownloadStatus.PAUSED -> "${task.progress}%"
                     DownloadStatus.DONE -> ""
@@ -1127,15 +1130,17 @@ private fun DownloadTaskRow(
             )
             IconButton(onClick = onCancel, modifier = Modifier.size(30.dp)) {
                 Icon(
-                    if (task.status == DownloadStatus.DOWNLOADING) Icons.Filled.Close else Icons.Filled.Delete,
-                    contentDescription = if (task.status == DownloadStatus.DOWNLOADING) "取消下载" else "移除",
+                    if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.PREPARING)
+                        Icons.Filled.Close else Icons.Filled.Delete,
+                    contentDescription = if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.PREPARING)
+                        "取消下载" else "移除",
                     modifier = Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.outline,
                 )
             }
         }
-        // 第二行：进度条（下载中/暂停时都显示）
-        if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.PAUSED) {
+        // 第二行：进度条（准备中/下载中/暂停时都显示，准备中恒为 0%）
+        if (task.status != DownloadStatus.DONE && task.status != DownloadStatus.FAILED) {
             LinearProgressIndicator(
                 progress = { task.progress / 100f },
                 modifier = Modifier.fillMaxWidth(),
