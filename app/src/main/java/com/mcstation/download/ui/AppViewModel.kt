@@ -328,10 +328,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             loading = false
 
-            // 异步补全真实文件大小：HEAD 请求下载直链（只取响应头不下载），完成后静默更新列表与缓存
+            // 异步补全真实文件大小：HEAD 请求下载直链（只取响应头不下载），完成后静默更新列表与缓存。
+            // 注意不能整表覆盖：探测要跑几分钟，期间列表可能已被再次刷新更新（双源合并补进新版本），
+            // 直接赋值会把探测启动时的旧快照写回来——表现为"刷新后新版本过一会儿又被吞掉"。
+            // 这里只把探测到的 size 吸收进当前列表。
             if (versions.isNotEmpty()) {
                 launch {
-                    versions = repository.refreshRealSizes(versions, force = forceRefresh)
+                    val probed = repository.refreshRealSizes(versions, force = forceRefresh)
+                    val sizes = probed.associate { it.version to it.realSize }
+                    versions = versions.map { v ->
+                        sizes[v.version]?.takeIf { it > 0L }?.let { v.copy(realSize = it) } ?: v
+                    }
                 }
             }
         }
@@ -374,9 +381,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             com.mcstation.download.data.download.DownloadStore.tasks = value
         }
 
-    /** 正在下载的任务数（顶栏角标数字） */
+    /** 正在下载的任务数（顶栏角标数字，准备中/验证中的任务也算） */
     val activeDownloadCount: Int
-        get() = downloadTasks.count { it.status == DownloadStatus.DOWNLOADING }
+        get() = downloadTasks.count {
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PREPARING
+        }
 
     private fun nextTaskId(): Long = com.mcstation.download.data.download.DownloadStore.nextTaskId++
 
@@ -397,7 +406,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * 幂等：服务已在跑时不会重复 start；每次进度回调都会调用（只是写一个 StateFlow）。
      */
     private fun publishDownloadState() {
-        val active = downloadTasks.filter { it.status == DownloadStatus.DOWNLOADING }
+        // PREPARING 也算活跃：验证等待期间就把前台服务挂上（保活），通知里显示 0% 属预期
+        val active = downloadTasks.filter {
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PREPARING
+        }
         val ctx = getApplication<Application>()
         if (active.isEmpty()) {
             com.mcstation.download.data.download.DownloadLiveHub.state.value = null
@@ -444,8 +456,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         threadCount: Int = 8,
         deleteAfterInstall: Boolean = true,
     ) {
-        // 同一版本已在下载中则忽略
-        if (downloadTasks.any { it.version.version == version.version && it.status == DownloadStatus.DOWNLOADING }) {
+        // 同一版本已在下载中（含正在解析源/验证阶段）则忽略
+        if (downloadTasks.any {
+                it.version.version == version.version &&
+                    (it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PREPARING)
+            }) {
             message = "该版本正在下载中"
             return
         }
@@ -618,6 +633,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     source.url
                 }
+                // 源已就绪：此时才标记"下载中"。此前任务一直处于 PREPARING（含渠道验证等待期），
+                // 详情页不会弹进度框，避免"正在下载 0%"框盖住验证窗
+                updateTask(id) { it.copy(status = DownloadStatus.DOWNLOADING) }
                 // 速度采样：滑动窗口取近 2 秒平均，避免瞬时值抖动
                 val speedMeter = SpeedMeter()
                 val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -797,7 +815,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val task = downloadTasks.firstOrNull { it.id == id } ?: return
         if (task.status != DownloadStatus.PAUSED) return
         com.mcstation.download.data.cache.DownloadPrefs.removePausedTask(getApplication(), task.fileName)
-        updateTask(id) { it.copy(status = DownloadStatus.DOWNLOADING) }
+        // 先标 PREPARING（续传也要重新解析源，可能弹验证窗），源就绪后由 launchDownload 转 DOWNLOADING
+        updateTask(id) { it.copy(status = DownloadStatus.PREPARING, speedBytesPerSec = 0) }
         val channel = if (task.fileName.contains("-dev_verified.")) {
             DownloadChannel.DEV_VERIFIED
         } else {

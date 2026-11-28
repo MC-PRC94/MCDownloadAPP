@@ -259,9 +259,11 @@ fun DownloadScreen(
                                 onClick = { viewModel.filterMode = filter },
                                 label = { Text(filter.label) },
                                 colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = VersionRowStyle.containerColor(),
                                     selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                                     selectedLabelColor = MaterialTheme.colorScheme.primary,
                                 ),
+                                border = VersionRowStyle.border(),
                             )
                         }
                     }
@@ -286,9 +288,11 @@ fun DownloadScreen(
                             onClick = { viewModel.majorFilter = null },
                             label = { Text("不限") },
                             colors = FilterChipDefaults.filterChipColors(
+                                containerColor = VersionRowStyle.containerColor(),
                                 selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                                 selectedLabelColor = MaterialTheme.colorScheme.primary,
                             ),
+                            border = VersionRowStyle.border(),
                         )
                     }
                     items(viewModel.majorGroups, key = { it.first }) { (label, count) ->
@@ -299,9 +303,11 @@ fun DownloadScreen(
                             },
                             label = { Text(label) },
                             colors = FilterChipDefaults.filterChipColors(
+                                containerColor = VersionRowStyle.containerColor(),
                                 selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                                 selectedLabelColor = MaterialTheme.colorScheme.primary,
                             ),
+                            border = VersionRowStyle.border(),
                         )
                     }
                 }

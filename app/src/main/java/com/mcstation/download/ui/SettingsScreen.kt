@@ -82,7 +82,7 @@ import kotlin.math.roundToInt
  *  [通用]     字体大小 + 显示尺寸 + 清理缓存 + 运行日志
  *  [外观]     入口行（点击进入独立"外观"页：深浅模式 + 主题色 + 列表密度 + 卡片风格 + 实时预览）
  *  [下载设置] 默认线程数滑块 + 默认"装后删除"开关（记忆用户选择）
- *  [检查更新] 自动检查更新开关 + 手动检查按钮（点击先选检查范围：正式版 / 全部）
+ *  [检查更新] 自动检查更新开关 + 手动检查按钮（点击先选检查范围：正式版 / 包括测试版）
  *  [声明]     声明入口行（进入独立"声明"页）+ 开源许可入口行（进入独立"开源许可"页）
  *  [关于]     入口行（点击进入独立"关于"页面）
  */
@@ -487,7 +487,7 @@ fun SettingsScreen(
         Spacer(Modifier.height(20.dp))
     }
 
-    // 手动检查更新：先选检查范围（正式版 / 全部）
+    // 手动检查更新：先选检查范围（正式版 / 包括测试版）
     if (showScopeDialog) {
         AlertDialog(
             onDismissRequest = { showScopeDialog = false },
@@ -512,7 +512,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = RoundedCornerShape(24.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                    ) { Text("全部", color = MaterialTheme.colorScheme.primary) }
+                    ) { Text("包括测试版", color = MaterialTheme.colorScheme.primary) }
                     Spacer(Modifier.height(10.dp))
                     TextButton(
                         onClick = {

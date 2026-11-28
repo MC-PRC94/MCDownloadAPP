@@ -32,7 +32,7 @@ import java.net.URL
  */
 object McdlApi {
 
-    /** 小布 CDN 的防盗链要求，所有下载/探测请求都要带 */
+    /** 小布版本库 CDN 的防盗链要求，所有下载/探测请求都要带 */
     const val REFERER = "https://mcdl.xbu.hk/"
 
     /** 主站与镜像（v6 内容一致），主站失败换镜像，不涉及渠道切换 */
@@ -54,6 +54,9 @@ object McdlApi {
     /** 去验证包标签（优先按标签匹配，匹配不到取第 2 项） */
     private const val LABEL_DEV_VERIFIED = "去验证"
 
+    /** 26.66.1（2026-11-18）起的新标签：裸 "PE" 即去验证包（"PE 原版"是带谷歌验证的原版） */
+    private const val LABEL_PE = "PE"
+
     @Volatile
     private var cached: Map<String, String>? = null
 
@@ -61,6 +64,84 @@ object McdlApi {
     @Volatile
     var lastFailure: String? = null
         private set
+
+    // ================= 版本目录（版本列表首选来源） =================
+
+    /**
+     * 版本目录条目（来自 /api/data 的 versions 数组）。
+     * @param rawVersion 原始版本号，如 "1.26.66.1"（保留 "1." 前缀，与站点一致）
+     * @param beta true = 测试版（versions.beta 数组），false = 正式版（versions.stable）
+     */
+    data class CatalogEntry(val rawVersion: String, val beta: Boolean)
+
+    @Volatile
+    private var catalogCache: List<CatalogEntry>? = null
+
+    /**
+     * 拉取小布版本库的全量版本目录（stable + beta，含没有直链的新版本）。
+     *
+     * 2026-11-21 起作为版本列表的**首选来源**：mcapks 列表收录滞后
+     * （实测缺 26.63.1 / 26.65.1 / 26.66.1），小布版本库 /api/data 上架即有。
+     * 合并与兜底逻辑见 [VersionRepository.loadVersions]。
+     *
+     * @param force true = 跳过进程内缓存重新拉取
+     */
+    suspend fun fetchVersionCatalog(force: Boolean = false): List<CatalogEntry> {
+        catalogCache?.let { if (!force && it.isNotEmpty()) return it }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            var lastError: String? = null
+            for ((hostIndex, host) in DATA_HOSTS.withIndex()) {
+                for (attempt in 1..ATTEMPTS_PER_HOST) {
+                    try {
+                        val list = fetchCatalogFrom("$host/api/data")
+                        if (list.isNotEmpty()) {
+                            catalogCache = list
+                            lastFailure = null
+                            return@withContext list
+                        }
+                        lastError = "接口返回空数据（$host）"
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = "${e.message}（$host 第 $attempt/$ATTEMPTS_PER_HOST 次）"
+                        val hasNext = attempt < ATTEMPTS_PER_HOST || hostIndex < DATA_HOSTS.lastIndex
+                        if (hasNext) kotlinx.coroutines.delay(400L * attempt * (hostIndex + 1))
+                    }
+                }
+            }
+            lastFailure = lastError
+            emptyList()
+        }
+    }
+
+    /** 拉取单个入口的版本目录（stable + beta 只取版本号，直链/标签由下载流程另行处理） */
+    private fun fetchCatalogFrom(url: String): List<CatalogEntry> {
+        val origin = url.substringBefore("/api/data")
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT
+            readTimeout = READ_TIMEOUT
+            setRequestProperty("Referer", "$origin/")
+            setRequestProperty("Accept", "application/json")
+        }
+        val body = try {
+            if (conn.responseCode !in 200..299) throw java.io.IOException("HTTP ${conn.responseCode}")
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+        val versions = JSONObject(body).optJSONObject("versions") ?: return emptyList()
+        val out = ArrayList<CatalogEntry>()
+        for (key in listOf("stable", "beta")) {
+            val arr = versions.optJSONArray(key) ?: continue
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val ver = item.optString("version").trim()
+                if (ver.isNotEmpty()) out.add(CatalogEntry(ver, beta = key == "beta"))
+            }
+        }
+        return out
+    }
 
     /**
      * 最近一次可用版本表的大小。
@@ -276,12 +357,16 @@ object McdlApi {
     }
 
     /**
-     * 找该版本的「去验证包」直链。两种数据形态：
-     *  1. 26.12.2 起：`v8aFiles` 有 4 项（原版 APKS / 去验证版 / 去音乐包 / 改路径去音乐），按标签取「去验证版」；
-     *  2. 26.10 及以下：**只有 `v8a` 单链接**，没有 v8aFiles。站点在那一时期只放改包，
+     * 找该版本的「去验证包」直链。三种数据形态：
+     *  1. 26.12.2~26.62：`v8aFiles` 有 4 项（原版 APKS / 去验证版 / 去音乐包 / 路径修改去音乐），
+     *     按标签取「去验证版」；
+     *  2. 2026-11-18 上架的 26.66.1 起改用新标签：["PE","PE 路径修改去音乐包","PE 去音乐包","PE 原版"]，
+     *     站点「版本类型说明」只有 4 种类型，裸 "PE" = 去验证版（"PE 原版"是带谷歌验证的原版，
+     *     其余两个是去验证版的变体）；
+     *  3. 26.10 及以下：**只有 `v8a` 单链接**，没有 v8aFiles。站点在那一时期只放改包，
      *     实测该链接内容即去验证包（文件名 `Minecraft PEB <版本> v8a.apk`，内含 `@zihao_il` 声明），
      *     所以直接用 `v8a`，而不是当成“没有去验证包”。
-     * 两者都没有才返回 null。
+     * 都没有才返回 null。
      */
     private fun pickDevVerifiedUrl(item: JSONObject): String? {
         val files = item.optJSONArray("v8aFiles")
@@ -292,7 +377,7 @@ object McdlApi {
                 val url = f.optString("url").trim().trimEnd('#')
                 if (url.isEmpty()) continue
                 val label = f.optString("label")
-                if (label.contains(LABEL_DEV_VERIFIED)) return url
+                if (isDevVerifiedLabel(label)) return url
                 if (i == 1) fallback = url
             }
             return fallback
@@ -302,8 +387,16 @@ object McdlApi {
     }
 
     /**
+     * 判断包体标签是否为「去验证版」：
+     *  - 旧标签：文字含「去验证」（去验证版）；
+     *  - 26.66.1 起的新标签：裸 "PE"（注意 "PE 原版" 是带谷歌验证的原版，不算）。
+     */
+    private fun isDevVerifiedLabel(label: String): Boolean =
+        label.contains(LABEL_DEV_VERIFIED) || label == LABEL_PE
+
+    /**
      * 取该版本「去验证版」包体的标签文字（服务端按它查文件）。
-     * 没有 `v8aFiles`（老版本，网页端是单个下载按钮）时返回空串。
+     * 没有 `v8aFiles`（老版本，网页端是单个下载按钮，label 为空）时返回空串。
      */
     private fun pickDevVerifiedLabel(item: JSONObject): String {
         val files = item.optJSONArray("v8aFiles") ?: return ""
@@ -311,7 +404,7 @@ object McdlApi {
         for (i in 0 until files.length()) {
             val f = files.optJSONObject(i) ?: continue
             val label = f.optString("label")
-            if (label.contains(LABEL_DEV_VERIFIED)) return label
+            if (isDevVerifiedLabel(label)) return label
         }
         // 标签文案变体（如「原版(APKS)」写法不一）时退回第 2 项，与 pickDevVerifiedUrl 的兜底一致
         return files.optJSONObject(1)?.optString("label").orEmpty()
